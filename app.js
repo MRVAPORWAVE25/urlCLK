@@ -10,6 +10,12 @@ const status = document.getElementById('status');
 
 let initialOrigin = null;
 let lastKnownUrl = null;
+// keep a reference to the previous (readable) URL so we can restore it if an extension/script tries to redirect to a blocked URL
+let prevKnownUrl = null;
+
+// monitor interval/state for detecting aggressive/instant redirects
+let redirectMonitor = null;
+let redirectEvents = []; // timestamps of recent navigations
 
 function ensureFrame() {
   if (cloakFrame) return;
@@ -70,51 +76,66 @@ function loadUrl(raw) {
   cloakFrame.setAttribute('sandbox', 'allow-forms allow-scripts allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads allow-top-navigation-by-user-activation allow-modals');
   cloakFrame.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; clipboard-write; geolocation; microphone; camera');
 
+  // update prevKnown before navigation so we can restore if needed
+  prevKnownUrl = lastKnownUrl || url;
   cloakFrame.src = url;
   lastKnownUrl = url;
   try { initialOrigin = new URL(url).origin } catch(e){ initialOrigin = null; }
   setStatus('Loaded (sandboxed)');
+
+  // start redirect monitor for this session
+  startRedirectMonitor();
 }
 
- // Helper: show a tray overlay when external/cross-origin content is blocked
+ // Helper: show a compact top-left notification when external/cross-origin content is blocked
 function showBlockedOverlay(message, openUrlFallback) {
-  // remove existing overlay if any
-  const existing = document.getElementById('cloakOverlay');
+  // remove existing notification if any
+  const existing = document.getElementById('cloakNotify');
   if (existing) existing.remove();
 
-  const overlay = document.createElement('div');
-  overlay.id = 'cloakOverlay';
-  overlay.style.position = 'absolute';
-  overlay.style.inset = '12px';
-  overlay.style.borderRadius = '10px';
-  overlay.style.background = 'linear-gradient(180deg, rgba(0,0,0,0.6), rgba(0,0,0,0.5))';
-  overlay.style.display = 'flex';
-  overlay.style.flexDirection = 'column';
-  overlay.style.justifyContent = 'center';
-  overlay.style.alignItems = 'center';
-  overlay.style.gap = '12px';
-  overlay.style.color = '#e6eef0';
-  overlay.style.fontFamily = 'system-ui, Arial';
-  overlay.style.padding = '20px';
-  overlay.style.zIndex = '20';
-  overlay.style.textAlign = 'center';
-  overlay.innerHTML = `
-    <div style="font-size:15px;max-width:680px">${message}</div>
-  `;
+  const notify = document.createElement('div');
+  notify.id = 'cloakNotify';
+  notify.style.position = 'fixed';
+  notify.style.left = '12px';
+  notify.style.top = '12px';
+  notify.style.maxWidth = 'min(360px, calc(100% - 32px))';
+  notify.style.padding = '10px 12px';
+  notify.style.borderRadius = '10px';
+  notify.style.background = 'linear-gradient(180deg, rgba(18,20,22,0.95), rgba(12,14,16,0.95))';
+  notify.style.boxShadow = '0 6px 18px rgba(0,0,0,0.6)';
+  notify.style.color = '#e6eef0';
+  notify.style.fontFamily = 'system-ui, Arial';
+  notify.style.fontSize = '13px';
+  notify.style.zIndex = '9999';
+  notify.style.display = 'flex';
+  notify.style.flexDirection = 'column';
+  notify.style.gap = '8px';
+  notify.style.alignItems = 'flex-start';
 
-  const btnRow = document.createElement('div');
-  btnRow.style.display = 'flex';
-  btnRow.style.gap = '8px';
+  const title = document.createElement('div');
+  title.style.fontWeight = '600';
+  title.style.marginBottom = '2px';
+  title.textContent = 'Just so you know...';
+
+  const body = document.createElement('div');
+  body.style.color = '#bfcad0';
+  body.style.lineHeight = '1.2';
+  body.textContent = 'This is a link that is blacklisted by your domain or extension, as it recently tried sending and redirecting you to a blocked page link';
+
+  const actions = document.createElement('div');
+  actions.style.display = 'flex';
+  actions.style.gap = '8px';
+  actions.style.marginTop = '4px';
+  actions.style.alignItems = 'center';
 
   const openBtn = document.createElement('button');
   openBtn.textContent = 'Open in new tab';
-  openBtn.style.padding = '8px 12px';
+  openBtn.style.padding = '6px 8px';
   openBtn.style.borderRadius = '8px';
   openBtn.style.border = '1px solid rgba(255,255,255,0.06)';
   openBtn.style.background = 'transparent';
   openBtn.style.color = 'inherit';
   openBtn.addEventListener('click', () => {
-    // honor allowExternal: if not allowed, confirm
     if (!allowExternal.checked) {
       if (!confirm('External navigation is currently disallowed. Open this page in a new tab?')) return;
     }
@@ -125,34 +146,97 @@ function showBlockedOverlay(message, openUrlFallback) {
     }
     const cloakedFile = `${location.origin}${location.pathname.replace(/\/[^/]*$/, '/') }cloaked.html?url=${encodeURIComponent(openUrl)}`;
     window.open(cloakedFile, '_blank', 'noopener');
+    // remove notification after action
+    notify.remove();
   });
 
   const closeBtn = document.createElement('button');
-  closeBtn.textContent = 'Continue (stay)';
-  closeBtn.style.padding = '8px 12px';
+  closeBtn.textContent = 'Dismiss';
+  closeBtn.style.padding = '6px 8px';
   closeBtn.style.borderRadius = '8px';
   closeBtn.style.border = '1px solid rgba(255,255,255,0.06)';
   closeBtn.style.background = 'transparent';
   closeBtn.style.color = 'inherit';
   closeBtn.addEventListener('click', () => {
-    // simply remove overlay and keep iframe as-is
-    overlay.remove();
+    notify.remove();
     setStatus('Kept in tray (navigation blocked).');
   });
 
-  btnRow.appendChild(openBtn);
-  btnRow.appendChild(closeBtn);
-  overlay.appendChild(btnRow);
+  actions.appendChild(openBtn);
+  actions.appendChild(closeBtn);
 
-  // ensure frameWrap is positioned to contain overlay
-  frameWrap.style.position = 'relative';
-  frameWrap.appendChild(overlay);
+  notify.appendChild(title);
+  notify.appendChild(body);
+  notify.appendChild(actions);
+
+  document.body.appendChild(notify);
+
+  // auto-dismiss after 20s to avoid lingering UI
+  setTimeout(() => {
+    const el = document.getElementById('cloakNotify');
+    if (el) el.remove();
+  }, 20000);
 }
 
-// Remove any existing overlay
+ // Remove any existing notification
 function removeBlockedOverlay() {
-  const existing = document.getElementById('cloakOverlay');
+  const existing = document.getElementById('cloakNotify');
   if (existing) existing.remove();
+}
+
+// Utility: reset redirect monitor
+function startRedirectMonitor() {
+  stopRedirectMonitor();
+  redirectEvents = [];
+  // sample every 400ms to detect fast/extension-driven redirects
+  redirectMonitor = setInterval(() => {
+    if (!cloakFrame) return;
+    let href = null;
+    try {
+      href = cloakFrame.contentWindow.location.href;
+    } catch (e) {
+      // cross-origin: we can't inspect; skip monitoring in that case
+      return;
+    }
+    if (!href) return;
+    const now = Date.now();
+    // if href differs from lastKnownUrl, record event
+    if (href !== lastKnownUrl) {
+      redirectEvents.push(now);
+      // keep short history (2 seconds)
+      redirectEvents = redirectEvents.filter(t => now - t < 2000);
+      // detect patterns that look like blockers/whitelists/extension redirects
+      const blockedPattern = /(blocked|whitelist|interrup|intercept|extension_redirect|ad_redirect|interstitial|safe-browsing)/i;
+      if (blockedPattern.test(href) || redirectEvents.length >= 3) {
+        // probable unwanted redirect: revert to prevKnownUrl (if available)
+        const restore = prevKnownUrl || lastKnownUrl;
+        setStatus('Detected and blocked an interrupting redirect; restoring previous page.');
+        showBlockedOverlay('An attempt to redirect the session was blocked and the previous page was restored. Open externally if needed.', href);
+        // restore by forcing iframe src to previous known URL
+        try {
+          // set prevKnownUrl as the new src to restore state
+          cloakFrame.src = restore;
+          lastKnownUrl = restore;
+        } catch (e) {
+          console.warn('Restore attempt failed', e);
+        }
+        // stop monitor until next explicit navigation
+        stopRedirectMonitor();
+      } else {
+        // update prevKnownUrl to the last readable URL before change
+        prevKnownUrl = lastKnownUrl;
+        lastKnownUrl = href;
+      }
+    }
+  }, 400);
+}
+
+function stopRedirectMonitor() {
+  if (redirectMonitor) {
+    clearInterval(redirectMonitor);
+    redirectMonitor = null;
+    redirectEvents = [];
+  }
 }
 
 // Attempt to detect cross-origin navigation when the iframe finishes loading.
@@ -174,29 +258,57 @@ function handleFrameLoad() {
   }
 
   if (currentOrigin === 'cross-origin') {
+    // stop monitor if we can't inspect (avoid noisy loops)
+    stopRedirectMonitor();
+    // For cross-origin navigations we cannot reliably inspect the destination.
+    // Only give a neutral status; do not show the blocked overlay unless the redirect monitor previously flagged an event.
     if (allowExternal.checked) {
       setStatus('External content loaded (cannot inspect). You allowed external navigation.');
-      removeBlockedOverlay();
     } else {
-      setStatus('External or cross-origin content loaded and blocked from top navigation.');
-      showBlockedOverlay('External or cross-origin content loaded and top-level navigation is blocked to protect the container. You can open this page in a new tab if you trust it.', lastKnownUrl);
+      setStatus('External or cross-origin content loaded; top-level navigation remains blocked.');
     }
+    // ensure any previous alert is cleared (but don't create a new alert for normal cross-origin loads)
+    removeBlockedOverlay();
   } else {
     // Same-origin: compare origins
     if (initialOrigin && currentOrigin !== initialOrigin) {
-      if (allowExternal.checked) {
-        setStatus('Navigated to external origin inside iframe (allowed).');
-        removeBlockedOverlay();
+      // If we can read the destination, only show the overlay when it looks like a blocked/blacklist/interstitial page.
+      const blockedPattern = /(blocked|whitelist|interrup|intercept|extension_redirect|ad_redirect|interstitial|safe-browsing)/i;
+      const suspect = (currentHref && blockedPattern.test(currentHref)) || (lastKnownUrl && blockedPattern.test(lastKnownUrl));
+      if (suspect && !allowExternal.checked) {
+        setStatus('Detected a blocker/interstitial; navigation was intercepted and blocked.');
+        showBlockedOverlay('This link appears to be blocked or intercepted; navigation was stopped to protect your session.', currentHref || lastKnownUrl);
+        // restore to previous page if possible
+        try {
+          const restore = prevKnownUrl || lastKnownUrl;
+          if (restore && cloakFrame) {
+            cloakFrame.src = restore;
+            lastKnownUrl = restore;
+          }
+        } catch (e) {
+          console.warn('Restore attempt failed', e);
+        }
+        // stop monitor until next explicit navigation
+        stopRedirectMonitor();
       } else {
-        setStatus('Navigated to a different origin inside iframe (external navigation).');
-        showBlockedOverlay('The iframe navigated to a different origin and top-level navigation is disallowed. Open in a new tab if needed.', currentHref || lastKnownUrl);
+        // Normal external navigation that's readable: respect allowExternal and present neutral status
+        if (allowExternal.checked) {
+          setStatus('Navigated to external origin inside iframe (allowed).');
+        } else {
+          setStatus('Navigated to a different origin inside iframe (external navigation). Use "Open in new tab" to view.');
+        }
+        removeBlockedOverlay();
       }
     } else {
       setStatus('Navigation within origin.');
       removeBlockedOverlay();
     }
-    // update lastKnownUrl when readable
+    // update prev and lastKnownUrl when readable
+    prevKnownUrl = lastKnownUrl || currentHref;
     lastKnownUrl = currentHref || lastKnownUrl;
+
+    // restart monitor after a successful readable navigation
+    startRedirectMonitor();
   }
 }
 
