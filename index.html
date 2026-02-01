@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>urlCLK</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {}
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="brand">urlCLK</div>
+      <div class="controls">
+        <input id="urlInput" type="url" placeholder="https://example.com" aria-label="URL to cloak"/>
+        <button id="loadBtn">Load</button>
+        <label class="toggle">
+          <input id="allowExternal" type="checkbox"/>
+          Allow external navigation
+        </label>
+      </div>
+    </header>
+
+    <main>
+      <div id="frameWrap" aria-live="polite">
+        <div id="framePlaceholder" style="font-family:system-ui,Arial;color:#666;padding:20px">
+          Enter a URL above and press Load.
+        </div>
+      </div>
+    </main>
+
+    <footer>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button id="openExternal" title="Open current page in new tab">Open current page in new tab</button>
+        <button id="fullscreenBtn" title="Make iframe fullscreen">Enter fullscreen</button>
+      </div>
+      <div id="status"></div>
+    </footer>
+
+  </div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

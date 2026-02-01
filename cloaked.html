@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>urlCLK — Cloaked</title>
+  <style>
+    html,body{height:100%;margin:0;background:#000}
+    #cloakFrame{width:100%;height:100%;border:0;display:block}
+    /* No UI shown — only the cloaked iframe */
+  </style>
+</head>
+<body>
+  <iframe id="cloakFrame"
+          sandbox="allow-forms allow-scripts allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads allow-top-navigation-by-user-activation allow-modals"
+          allow="autoplay; encrypted-media; picture-in-picture; clipboard-write; geolocation; microphone; camera"></iframe>
+
+  <script>
+    // Read ?url=<encoded>
+    (function(){
+      try {
+        const params = new URLSearchParams(location.search);
+        const u = params.get('url') || params.get('cloak') || '';
+        const decoded = decodeURIComponent(u);
+        const url = (function(raw){
+          try {
+            if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(raw)) raw = 'https://' + raw;
+            return new URL(raw).toString();
+          } catch(e){ return null; }
+        })(decoded);
+        const frame = document.getElementById('cloakFrame');
+        if (!url) {
+          document.body.innerHTML = '<div style="color:#fff;padding:20px;font-family:system-ui,Arial">Invalid or missing URL</div>';
+          return;
+        }
+        frame.src = url;
+      } catch (e) {
+        console.error(e);
+      }
+    })();
+  </script>
+</body>
+</html>
